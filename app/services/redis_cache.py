@@ -151,6 +151,28 @@ async def kv_delete(key: str) -> None:
     await cache_delete(key)
 
 
+# ---- Rate limiting (brute-force / abuse) --------------------------------
+
+async def rate_limit_hit(key: str, *, limit: int, window_seconds: int) -> bool:
+    """Fixed-window counter. Returns True if this hit is WITHIN the limit,
+    False once the limit is exceeded for the window.
+
+    Fails OPEN: if Redis is unreachable we return True (allow) rather than
+    locking everyone out — availability over a best-effort throttle. The
+    counter is INCR'd atomically and the TTL is set on first hit.
+    """
+    redis_key = f"rate:{key}"
+    try:
+        client = _get_client()
+        current = await client.incr(redis_key)
+        if current == 1:
+            await client.expire(redis_key, window_seconds)
+        return current <= limit
+    except Exception:  # noqa: BLE001
+        logger.exception("redis_cache: rate_limit INCR %s failed", redis_key)
+        return True
+
+
 # ---- Convention helpers -------------------------------------------------
 # Keep key construction in one place so invalidation can't drift from
 # writes.

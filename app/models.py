@@ -34,6 +34,28 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import DeclarativeBase, relationship
+from sqlalchemy.types import TypeDecorator
+
+
+class StringArray(TypeDecorator):
+    """A list-of-strings column.
+
+    Emits Postgres ``ARRAY(String(n))`` in production (DDL unchanged — no
+    migration needed) and falls back to a JSON list on other dialects (the
+    SQLite test database), so the same models compile everywhere.
+    """
+
+    impl = JSON
+    cache_ok = True
+
+    def __init__(self, length: int | None = None) -> None:
+        self._length = length
+        super().__init__()
+
+    def load_dialect_impl(self, dialect):  # noqa: ANN001 - SQLAlchemy hook
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(ARRAY(String(self._length)))
+        return dialect.type_descriptor(JSON())
 
 
 def _utcnow() -> datetime:
@@ -140,6 +162,12 @@ class User(Base):
         nullable=False,
         default=UserState.PENDING_EMAIL,
     )
+
+    # Public-ish handle. Stored case-preserving; uniqueness is enforced
+    # case-insensitively at the DB layer (functional unique index on LOWER()).
+    # Optional in the model so legacy rows survive the migration; the signup
+    # Pydantic schemas require it for every new account.
+    username = Column(String(40), nullable=True, unique=True)
 
     # PII — written via pgcrypto in raw SQL, never bound here as plaintext.
     full_name_encrypted = Column(LargeBinary, nullable=True)
@@ -259,7 +287,7 @@ class Startup(Base):
     founding_date = Column(Date, nullable=True)
 
     primary_bucket = Column(String(48), nullable=True)
-    secondary_buckets = Column(ARRAY(String(48)), nullable=True)
+    secondary_buckets = Column(StringArray(48), nullable=True)
     bucket_confidence = Column(Numeric(3, 2), nullable=True)
     bucket_overridden_by_user = Column(Boolean, nullable=False, default=False)
 
@@ -410,7 +438,7 @@ class BucketClassificationLog(Base):
     id = Column(Uuid, primary_key=True, default=uuid.uuid4)
     startup_id = Column(Uuid, ForeignKey("startups.id"), nullable=False, index=True)
     primary_bucket = Column(String(48), nullable=False)
-    secondary_buckets = Column(ARRAY(String(48)), nullable=True)
+    secondary_buckets = Column(StringArray(48), nullable=True)
     confidence = Column(Numeric(3, 2), nullable=False)
     model = Column(String(64), nullable=False)
     cost_usd = Column(Numeric(10, 6), nullable=False)
@@ -493,7 +521,7 @@ class VibeProject(Base):
     description = Column(Text, nullable=True)   # only mutable user-facing field
     github_repo_url = Column(String(255), nullable=True)
     live_url = Column(String(255), nullable=True)
-    tech_stack = Column(ARRAY(String(40)), nullable=True)
+    tech_stack = Column(StringArray(40), nullable=True)
     video_r2_key = Column(String(255), nullable=True)
 
     state = Column(
@@ -577,6 +605,45 @@ class ConsentRecord(Base):
     version = Column(String(32), nullable=False)
     ip_addr = Column(String(64), nullable=True)
     user_agent = Column(Text, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
+    )
+
+
+# ---- password_reset_tokens ----------------------------------------------
+
+class PasswordResetToken(Base):
+    """Single-use, time-bounded password reset token. Stores only
+    ``sha256(token)`` — the raw token is delivered to the user once via email
+    and is never persisted. A DB leak therefore yields no usable tokens."""
+
+    __tablename__ = "password_reset_tokens"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id = Column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
+    )
+
+
+# ---- email_otp_challenges -----------------------------------------------
+
+class EmailOtpChallenge(Base):
+    """Short-lived email OTP challenge for verifying email ownership at signup.
+    Stores only ``sha256(otp)`` so a DB leak never reveals codes. Each row is
+    single-use and capped by attempt count to defeat brute force."""
+
+    __tablename__ = "email_otp_challenges"
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id = Column(Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    otp_hash = Column(String(64), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    attempts = Column(Integer, nullable=False, default=0)
     created_at = Column(
         DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now()
     )

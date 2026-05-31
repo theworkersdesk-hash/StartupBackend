@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from typing import Optional
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Cookie, Depends, Header, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,17 +15,26 @@ from app.models import User, UserRole, UserState
 
 async def get_current_user(
     authorization: Optional[str] = Header(None),
+    access_token: Optional[str] = Cookie(None),
     session: AsyncSession = Depends(get_session),
 ) -> User:
-    if not authorization:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    # Prefer the Authorization header (API clients / tests); fall back to the
+    # http-only cookie (browser sessions). The cookie keeps the token out of
+    # JavaScript's reach, closing the localStorage session-hijack vector.
+    token: Optional[str] = None
+    if authorization:
+        try:
+            scheme, header_token = authorization.split(" ", 1)
+            if scheme.lower() != "bearer":
+                raise ValueError()
+            token = header_token
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth format")
+    elif access_token:
+        token = access_token
 
-    try:
-        scheme, token = authorization.split(" ", 1)
-        if scheme.lower() != "bearer":
-            raise ValueError()
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid auth format")
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
 
     payload = decode_access_token(token)
     if payload is None:

@@ -24,12 +24,23 @@ logger = logging.getLogger(__name__)
 SCORING_RUNS = "scoring_runs"
 TIER_DECISIONS = "tier_decisions"
 FEED_CACHE = "feed_cache"
+REQUEST_LOGS = "request_logs"
+
+# Support tickets are bucketed by user type — one collection per role, e.g.
+# `support_tickets_founder`. See app/services/support.py.
+SUPPORT_TICKET_COLLECTIONS = {
+    "founder": "support_tickets_founder",
+    "investor": "support_tickets_investor",
+    "vibe_coder": "support_tickets_vibe_coder",
+}
 
 
 # ----- index setup -----------------------------------------------------------
 
 async def ensure_indexes() -> None:
     """Create the minimum indexes the app expects. Idempotent."""
+    from app.config import settings
+
     db = get_mongo_db()
     await db[SCORING_RUNS].create_index(
         [("submission_id", 1), ("run_index", 1)], unique=True
@@ -39,6 +50,40 @@ async def ensure_indexes() -> None:
     await db[FEED_CACHE].create_index("startup_id", unique=True)
     await db[FEED_CACHE].create_index([("published_at", -1)])
     await db[FEED_CACHE].create_index("expires_at", expireAfterSeconds=0)
+
+    # request_logs: API request/response audit trail. The compound indexes are
+    # ordered so the leading key (user_id / path / status_code / client_ip)
+    # also serves equality-only filters on that key.
+    await db[REQUEST_LOGS].create_index([("created_at", -1)])
+    await db[REQUEST_LOGS].create_index([("user_id", 1), ("created_at", -1)])
+    await db[REQUEST_LOGS].create_index([("path", 1), ("created_at", -1)])
+    await db[REQUEST_LOGS].create_index([("status_code", 1), ("created_at", -1)])
+    await db[REQUEST_LOGS].create_index([("client_ip", 1), ("created_at", -1)])
+    # Time-bound retention so the log can't grow unbounded. Driven by
+    # REQUEST_LOG_TTL_DAYS (0 disables expiry). create_index is idempotent but
+    # cannot change expireAfterSeconds on an existing index, so drop+recreate
+    # if the configured value drifted.
+    ttl_days = settings.REQUEST_LOG_TTL_DAYS
+    if ttl_days and ttl_days > 0:
+        ttl_seconds = ttl_days * 86400
+        try:
+            await db[REQUEST_LOGS].create_index(
+                "created_at", expireAfterSeconds=ttl_seconds, name="created_at_ttl"
+            )
+        except Exception:  # noqa: BLE001 — index option conflict on change
+            await db[REQUEST_LOGS].drop_index("created_at_ttl")
+            await db[REQUEST_LOGS].create_index(
+                "created_at", expireAfterSeconds=ttl_seconds, name="created_at_ttl"
+            )
+
+    # support tickets: per-role collections, indexed for the active-count check
+    # and the admin user-wise view.
+    for coll in SUPPORT_TICKET_COLLECTIONS.values():
+        await db[coll].create_index("ticket_id", unique=True)
+        await db[coll].create_index([("user_id", 1), ("status", 1)])
+        await db[coll].create_index([("user_id", 1), ("created_at", -1)])
+        await db[coll].create_index([("status", 1), ("created_at", -1)])
+
     logger.info("mongo indexes ensured")
 
 

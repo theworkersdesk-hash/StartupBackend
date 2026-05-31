@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     EmailStr,
+    Field,
     StringConstraints,
     field_validator,
 )
@@ -27,10 +28,27 @@ from app.models import (
 
 # ---- auth ---------------------------------------------------------------
 
+# 3–30 chars, lowercase a–z, 0–9, underscore. No leading digit/underscore.
+# Chosen deliberately strict so usernames render safely in URLs and emails
+# without escaping, and so the case-insensitive uniqueness index is unambiguous.
+_USERNAME_PATTERN = r"^[a-z][a-z0-9_]{2,29}$"
+
+Username = Annotated[
+    str,
+    StringConstraints(min_length=3, max_length=30, pattern=_USERNAME_PATTERN),
+]
+
+# Password floor: 8 chars to match the prior contract. The frontend separately
+# enforces a stronger UX (min length + matched confirm field). Don't tighten
+# the server floor without also bumping the founder/investor signup pages.
+Password = Annotated[str, StringConstraints(min_length=8, max_length=128)]
+
+
 class FounderSignupStep1(BaseModel):
+    username: Username
     email: EmailStr
-    password: Annotated[str, StringConstraints(min_length=8)]
-    full_name: str
+    password: Password
+    full_name: Annotated[str, StringConstraints(min_length=2, max_length=120)]
     accepts_personal_email_with_digilocker: bool = False
 
 
@@ -109,14 +127,15 @@ class StartupTractionReq(BaseModel):
 
 
 class InvestorSignupReq(BaseModel):
+    username: Username
     email: EmailStr
-    password: Annotated[str, StringConstraints(min_length=8)]
-    full_name: str
-    display_name: str
-    firm_name: Optional[str] = None
-    firm_url: Optional[str] = None
-    linkedin_url: str
-    bio: Optional[str] = None
+    password: Password
+    full_name: Annotated[str, StringConstraints(min_length=2, max_length=120)]
+    display_name: Annotated[str, StringConstraints(min_length=2, max_length=120)]
+    firm_name: Optional[Annotated[str, StringConstraints(max_length=120)]] = None
+    firm_url: Optional[Annotated[str, StringConstraints(max_length=255)]] = None
+    linkedin_url: Annotated[str, StringConstraints(min_length=4, max_length=255)]
+    bio: Optional[Annotated[str, StringConstraints(max_length=1000)]] = None
 
 
 class LoginRequest(BaseModel):
@@ -129,6 +148,21 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     role: UserRole
     state: UserState
+
+
+# ---- password reset -----------------------------------------------------
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str
+    new_password: Password
+
+
+class EmailOtpVerifyReq(BaseModel):
+    otp_code: str = Field(min_length=4, max_length=10)
 
 
 # ---- identity -----------------------------------------------------------
@@ -339,8 +373,9 @@ class TakedownRequest(BaseModel):
 # ---- vibe coder ---------------------------------------------------------
 
 class VibeCoderSignupReq(BaseModel):
+    username: Username
     email: EmailStr
-    password: Annotated[str, StringConstraints(min_length=8)]
+    password: Password
     display_name: Annotated[str, StringConstraints(min_length=2, max_length=120)]
     github_handle: Optional[Annotated[str, StringConstraints(max_length=60)]] = None
     bio: Optional[Annotated[str, StringConstraints(max_length=1000)]] = None
@@ -474,3 +509,43 @@ class PeerRatingAggregate(BaseModel):
     project_id: uuid.UUID
     stars_avg: Optional[float]
     raters_count: int
+
+
+# ---- support tickets ----------------------------------------------------
+
+class SupportTicketCreate(BaseModel):
+    """All three fields are mandatory."""
+
+    email: EmailStr
+    issue: Annotated[str, StringConstraints(min_length=3, max_length=200)]
+    description: Annotated[str, StringConstraints(min_length=10, max_length=4000)]
+
+
+class SupportTicketAdminNote(BaseModel):
+    note: str
+    by: str
+    at: datetime
+
+
+class SupportTicketOut(BaseModel):
+    ticket_id: str
+    user_id: str
+    role: str
+    user_info: dict[str, Any]
+    email: EmailStr
+    issue: str
+    description: str
+    status: str
+    admin_notes: list[SupportTicketAdminNote] = []
+    created_at: datetime
+    updated_at: datetime
+    resolved_at: Optional[datetime] = None
+    closed_at: Optional[datetime] = None
+
+
+class SupportTicketAdminAction(BaseModel):
+    """Admin action: change status and/or attach an internal note. At least one
+    of the two must be present."""
+
+    status: Optional[Annotated[str, StringConstraints(max_length=20)]] = None
+    note: Optional[Annotated[str, StringConstraints(min_length=1, max_length=2000)]] = None

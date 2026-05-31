@@ -44,10 +44,15 @@ def is_valid_bucket(b: str) -> bool:
 
 
 def normalize_bucket(b: str) -> str:
+    """Canonicalise a bucket label, coercing anything unrecognised to the
+    explicit ``OTHER`` catch-all.
+
+    Callers include LLM classifier output and founder/admin overrides — none
+    should raise (which previously surfaced as an unhandled 500 on the override
+    paths). Use ``is_valid_bucket`` where strict validation is required.
+    """
     n = (b or "").strip().upper().replace("-", "_").replace(" ", "_")
-    if n not in BUCKET_SET:
-        raise ValueError(f"unknown bucket {b!r}; valid: {', '.join(BUCKETS)}")
-    return n
+    return n if n in BUCKET_SET else "OTHER"
 
 
 # Human-readable labels for the UI dropdown.

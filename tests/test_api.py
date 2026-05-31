@@ -1,6 +1,21 @@
 """V5 API smoke tests."""
 from __future__ import annotations
 
+import re
+
+
+def _uname(email: str) -> str:
+    """Derive a valid, per-email-unique username (^[a-z][a-z0-9_]{2,29}$).
+
+    `username` is a required, unique signup field; deriving it from the full
+    email keeps each test account's handle distinct within the shared session
+    DB."""
+    raw = re.sub(r"[^a-z0-9]", "", email.lower())
+    raw = re.sub(r"^[0-9]+", "", raw) or "u"
+    if len(raw) < 3:
+        raw = f"{raw}usr"
+    return raw[:30]
+
 
 # ---- helpers ------------------------------------------------------------
 
@@ -8,6 +23,7 @@ async def signup_founder(client, email: str = "test@acme.corp") -> str:
     resp = await client.post(
         "/api/auth/signup/founder",
         json={
+            "username": _uname(email),
             "email": email,
             "password": "password123",
             "full_name": "Test Founder",
@@ -22,6 +38,7 @@ async def signup_investor(client, email: str = "investor@vc.com") -> str:
     resp = await client.post(
         "/api/auth/signup/investor",
         json={
+            "username": _uname(email),
             "email": email,
             "password": "password123",
             "full_name": "Test Investor",
@@ -45,6 +62,7 @@ async def test_founder_signup_rejects_free_email(client):
     resp = await client.post(
         "/api/auth/signup/founder",
         json={
+            "username": "freeemailuser",
             "email": "user@gmail.com",
             "password": "password123",
             "full_name": "Test User",
@@ -58,6 +76,7 @@ async def test_founder_signup_free_email_with_digilocker_accepted(client):
     resp = await client.post(
         "/api/auth/signup/founder",
         json={
+            "username": "solofounder",
             "email": "person@gmail.com",
             "password": "password123",
             "full_name": "Solo Founder",
@@ -76,6 +95,7 @@ async def test_founder_signup_duplicate_email(client):
     resp = await client.post(
         "/api/auth/signup/founder",
         json={
+            "username": "dupfounder",
             "email": "unique@corp.io",
             "password": "password123",
             "full_name": "Dup",
@@ -110,6 +130,7 @@ async def test_investor_signup(client):
     resp = await client.post(
         "/api/auth/signup/investor",
         json={
+            "username": "vcpartner",
             "email": "vc@fund.com",
             "password": "password123",
             "full_name": "VC Partner",

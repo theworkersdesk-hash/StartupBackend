@@ -22,7 +22,8 @@ dependencies = [
   "aiosqlite>=0.19",
   "passlib[bcrypt]>=1.7",
   "python-jose[cryptography]>=3.3",
-  "python-multipart>=0.0.9"
+  "python-multipart>=0.0.9",
+  "aiosmtplib>=3.0"
 ]
 
 [project.optional-dependencies]

@@ -6,11 +6,23 @@ docker — not here. SQLite test mode only verifies application-layer behavior.
 """
 from __future__ import annotations
 
+import re
+
+
+def _uname(email: str) -> str:
+    """Valid, per-email-unique username for the required signup field."""
+    raw = re.sub(r"[^a-z0-9]", "", email.lower())
+    raw = re.sub(r"^[0-9]+", "", raw) or "u"
+    if len(raw) < 3:
+        raw = f"{raw}usr"
+    return raw[:30]
+
 
 async def signup_vibe(client, email: str = "vc@acme.corp", display_name: str = "VC Tester"):
     resp = await client.post(
         "/api/vibe-coder/signup",
         json={
+            "username": _uname(email),
             "email": email,
             "password": "password123",
             "display_name": display_name,
@@ -40,6 +52,7 @@ async def test_vibe_signup_duplicate_email(client):
     resp = await client.post(
         "/api/vibe-coder/signup",
         json={
+            "username": "othervcdup",
             "email": "dup-vc@acme.corp",
             "password": "password123",
             "display_name": "Other VC",

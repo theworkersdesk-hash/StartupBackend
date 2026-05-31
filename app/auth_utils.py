@@ -4,9 +4,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import bcrypt
+from fastapi import Response
 from jose import JWTError, jwt
 
 from app.config import settings
+
+# Readable (NON-httpOnly) hint cookie. Holds no secret — just a flag the SPA
+# can read to know a session exists, so the auth token itself stays httpOnly
+# and out of reach of JavaScript / XSS.
+AUTH_HINT_COOKIE = "ud_authed"
 
 
 def _truncate(password: str) -> bytes:
@@ -36,3 +42,32 @@ def decode_access_token(token: str) -> dict[str, Any] | None:
         return jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
     except JWTError:
         return None
+
+
+def set_auth_cookies(response: Response, token: str) -> None:
+    """Issue the JWT as an http-only cookie (XSS-safe) plus a readable hint
+    cookie. Call this on every endpoint that mints a token."""
+    max_age = settings.JWT_EXPIRE_MINUTES * 60
+    response.set_cookie(
+        key=settings.AUTH_COOKIE_NAME,
+        value=token,
+        max_age=max_age,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite=settings.AUTH_COOKIE_SAMESITE,
+        path="/",
+    )
+    response.set_cookie(
+        key=AUTH_HINT_COOKIE,
+        value="1",
+        max_age=max_age,
+        httponly=False,
+        secure=settings.cookie_secure,
+        samesite=settings.AUTH_COOKIE_SAMESITE,
+        path="/",
+    )
+
+
+def clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(settings.AUTH_COOKIE_NAME, path="/")
+    response.delete_cookie(AUTH_HINT_COOKIE, path="/")

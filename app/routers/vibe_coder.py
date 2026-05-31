@@ -27,12 +27,12 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth_utils import create_access_token, get_password_hash
+from app.auth_utils import create_access_token, get_password_hash, set_auth_cookies
 from app.database import get_session
 from app.dependencies import get_current_user
 from app.lib.crypto import email_hash, encrypt_pii, pan_hash as pan_hash_fn
@@ -99,12 +99,19 @@ def _require_vibe_coder(user: User) -> None:
 @router.post("/signup", status_code=status.HTTP_201_CREATED, response_model=TokenResponse)
 async def signup_vibe_coder(
     req: VibeCoderSignupReq,
+    response: Response,
     session: AsyncSession = Depends(get_session),
 ) -> TokenResponse:
     h = email_hash(req.email)
     existing = await session.execute(select(User).where(User.email_hash == h))
     if existing.scalar_one_or_none() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
+
+    taken = await session.execute(
+        select(User.id).where(func.lower(User.username) == req.username.lower())
+    )
+    if taken.scalar_one_or_none() is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Username already taken")
 
     email_enc = await encrypt_pii(session, req.email)
 
@@ -113,6 +120,7 @@ async def signup_vibe_coder(
         # Vibe coders go straight to ACTIVE; GitHub + PAN are required only
         # before submitting a project, not before account creation.
         state=UserState.ACTIVE,
+        username=req.username,
         email_encrypted=email_enc,
         email_hash=h,
         password_hash=get_password_hash(req.password),
@@ -131,6 +139,7 @@ async def signup_vibe_coder(
     await session.refresh(user)
 
     token = create_access_token(subject=str(user.id), role=user.role.value)
+    set_auth_cookies(response, token)
     return TokenResponse(access_token=token, role=user.role, state=user.state)
 
 

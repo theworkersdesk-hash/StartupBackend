@@ -1,15 +1,18 @@
-"""Email-relay stub for V5 investor "Interested" clicks (UND-097).
+"""Email relay.
 
-Real implementation (SES/Resend) is on hold pending vendor selection. This stub
-records the would-be email payload so the rest of the V5 flow is testable and
-the relay can be swapped in by replacing `_dispatch` only.
+Two delivery paths controlled by ``settings.SMTP_ENABLED``:
+
+- **SMTP** — async send via ``aiosmtplib``. Used in staging/prod once SMTP
+  creds are wired (Postmark/SendGrid/Mailgun all expose plain SMTP).
+- **Outbox stub** — fallback for dev. Mirrors the rendered RFC-822 message to
+  ``/tmp/undiscovered-outbox/`` so reviewers can read what would have been
+  sent without standing up a mail server.
 
 Contract:
-- send_interest_email() returns a synthetic `email_provider_id` and timestamps;
-  in production this becomes the SES/Resend message-id and a real delivery
-  webhook updates `email_delivered_at`.
-- The investor's email is set as the `Reply-To` header — the founder reveals
-  their own email by replying.
+- ``send_interest_email`` / ``send_password_reset_email`` / ``send_email_otp``
+  return an ``EmailDispatchResult`` with a synthetic ``provider_id`` plus
+  ``dispatched_at``. The interest email also sets ``Reply-To: {investor}``
+  so the founder reveals their address only by replying.
 """
 from __future__ import annotations
 
@@ -18,8 +21,12 @@ import os
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.message import EmailMessage
+from email.utils import formataddr
 from pathlib import Path
 from typing import Optional
+
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +78,52 @@ def _render_body(
     )
 
 
+def _build_message(
+    *,
+    to_email: str,
+    reply_to: str,
+    subject: str,
+    body: str,
+    headers: dict[str, str],
+) -> EmailMessage:
+    msg = EmailMessage()
+    msg["From"] = formataddr((settings.SMTP_FROM_NAME, settings.SMTP_FROM))
+    msg["To"] = to_email
+    msg["Reply-To"] = reply_to
+    msg["Subject"] = subject
+    for k, v in headers.items():
+        msg[k] = v
+    msg.set_content(body)
+    return msg
+
+
+def _write_to_outbox(now: datetime, provider_id: str, msg: EmailMessage) -> None:
+    try:
+        _OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+        path = _OUTBOX_DIR / f"{now.strftime('%Y%m%dT%H%M%S')}-{provider_id}.eml"
+        path.write_bytes(bytes(msg))
+    except OSError as exc:  # pragma: no cover - filesystem-dependent
+        logger.warning("email outbox write failed: %s", exc)
+
+
+async def _send_via_smtp(msg: EmailMessage) -> None:
+    """Send the message via aiosmtplib using config from `settings`. Raises
+    SMTPException on failure — the caller decides whether to swallow or
+    surface that to the user."""
+    import aiosmtplib  # local import: dev environments without SMTP don't need the dep loaded eagerly
+
+    kwargs: dict = {
+        "hostname": settings.SMTP_HOST,
+        "port": settings.SMTP_PORT,
+        "use_tls": settings.SMTP_USE_TLS,
+        "start_tls": settings.SMTP_STARTTLS and not settings.SMTP_USE_TLS,
+    }
+    if settings.SMTP_USERNAME:
+        kwargs["username"] = settings.SMTP_USERNAME
+        kwargs["password"] = settings.SMTP_PASSWORD
+    await aiosmtplib.send(msg, **kwargs)
+
+
 async def _dispatch(
     *,
     to_email: str,
@@ -79,31 +132,104 @@ async def _dispatch(
     body: str,
     headers: dict[str, str],
 ) -> EmailDispatchResult:
-    """Stub: writes the email to disk + logs. Replace with real SES/Resend call."""
-    provider_id = f"stub-{uuid.uuid4().hex}"
+    """Dispatches via SMTP when ``settings.SMTP_ENABLED`` is on; falls back to
+    the outbox stub in dev. SMTP failures are logged and degrade to the stub
+    so a single misconfigured environment never silently drops a critical
+    email like password-reset or OTP — the rendered .eml is recoverable from
+    the outbox."""
+    provider_id = f"smtp-{uuid.uuid4().hex}" if settings.SMTP_ENABLED else f"stub-{uuid.uuid4().hex}"
     now = datetime.now(timezone.utc)
-    try:
-        _OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
-        path = _OUTBOX_DIR / f"{now.strftime('%Y%m%dT%H%M%S')}-{provider_id}.eml"
-        rendered = (
-            f"From: notifications@undiscovered.in\n"
-            f"To: {to_email}\n"
-            f"Reply-To: {reply_to}\n"
-            f"Subject: {subject}\n"
-            + "".join(f"{k}: {v}\n" for k, v in headers.items())
-            + "\n"
-            + body
-        )
-        path.write_text(rendered, encoding="utf-8")
-    except OSError as exc:  # pragma: no cover - filesystem-dependent
-        logger.warning("email outbox write failed: %s", exc)
-
-    logger.info(
-        "stub email dispatched provider_id=%s to=%s reply_to=%s subject=%r",
-        provider_id, to_email, reply_to, subject,
+    msg = _build_message(
+        to_email=to_email,
+        reply_to=reply_to,
+        subject=subject,
+        body=body,
+        headers=headers,
     )
-    # Stub treats every send as delivered immediately.
-    return EmailDispatchResult(provider_id=provider_id, dispatched_at=now, delivered_at=now)
+
+    delivered_at: Optional[datetime] = None
+    if settings.SMTP_ENABLED:
+        try:
+            await _send_via_smtp(msg)
+            delivered_at = now
+            logger.info(
+                "smtp email dispatched provider_id=%s to=%s subject=%r",
+                provider_id, to_email, subject,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(
+                "smtp send failed provider_id=%s to=%s — falling back to outbox: %s",
+                provider_id, to_email, exc,
+            )
+            _write_to_outbox(now, provider_id, msg)
+    else:
+        _write_to_outbox(now, provider_id, msg)
+        delivered_at = now  # stub treats every send as delivered
+        logger.info(
+            "stub email dispatched provider_id=%s to=%s reply_to=%s subject=%r",
+            provider_id, to_email, reply_to, subject,
+        )
+
+    return EmailDispatchResult(provider_id=provider_id, dispatched_at=now, delivered_at=delivered_at)
+
+
+async def send_email_otp(
+    *,
+    to_email: str,
+    otp_code: str,
+    expires_in_minutes: int,
+) -> EmailDispatchResult:
+    """Send a 6-digit email OTP. The raw code is delivered to the user's inbox
+    and is never persisted server-side (only ``sha256(code)`` is)."""
+    subject = f"[Undiscovered] Your verification code: {otp_code}"
+    body = (
+        "Hi,\n\n"
+        f"Your Undiscovered email verification code is:\n\n"
+        f"    {otp_code}\n\n"
+        f"It expires in {expires_in_minutes} minutes. If you did not request "
+        "this code, you can ignore this email.\n\n"
+        "— Undiscovered\n"
+    )
+    headers = {"X-Email-Type": "email-otp"}
+    logger.info("email-otp queued to=%s", to_email)
+    return await _dispatch(
+        to_email=to_email,
+        reply_to="noreply@undiscovered.in",
+        subject=subject,
+        body=body,
+        headers=headers,
+    )
+
+
+async def send_password_reset_email(
+    *,
+    to_email: str,
+    reset_url: str,
+    expires_in_minutes: int,
+) -> EmailDispatchResult:
+    """Send a password-reset email. Stub: writes to the outbox dir, logs the
+    full URL so dev can grab the token without checking mail. Replace
+    ``_dispatch`` with the real provider when picked."""
+    subject = "[Undiscovered] Password reset link"
+    body = (
+        "Hi,\n\n"
+        "Someone (hopefully you) requested a password reset for your "
+        "Undiscovered account. Click the link below to set a new password. "
+        f"The link expires in {expires_in_minutes} minutes and can be used only once.\n\n"
+        f"{reset_url}\n\n"
+        "If you did not request this, you can safely ignore this email — "
+        "your password will stay unchanged.\n\n"
+        "— Undiscovered\n"
+    )
+    headers = {"X-Email-Type": "password-reset"}
+    logger.info("password-reset email queued to=%s reset_url=%s", to_email, reset_url)
+    return await _dispatch(
+        to_email=to_email,
+        reply_to="noreply@undiscovered.in",
+        subject=subject,
+        body=body,
+        headers=headers,
+    )
 
 
 async def send_interest_email(

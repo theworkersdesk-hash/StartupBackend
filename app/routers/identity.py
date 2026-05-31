@@ -1,7 +1,9 @@
 """Identity verification router. Rule 1: ownership-verified KYC, 2 tries per 90 days."""
 from __future__ import annotations
 
+import hmac
 import json
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -9,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_session
 from app.dependencies import get_current_founder
 from app.lib.crypto import encrypt_pii, rate_limit_hash
@@ -57,6 +60,16 @@ async def verify_identity(
                 detail="Rate limit: 2 identity tries per 90 days.",
             )
 
+    # The real KYC-API/OTP integration is not wired yet. In production we must
+    # NOT fall back to a fixed/guessable code (that is a KYC bypass), so refuse
+    # until the integration lands. In dev/test we mint a random 6-digit code.
+    if settings.is_production:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Identity verification is temporarily unavailable.",
+        )
+    otp_code = f"{secrets.randbelow(1_000_000):06d}"
+
     challenge_id = str(uuid.uuid4())
     challenge_payload = {
         "user_id": str(founder.id),
@@ -64,7 +77,7 @@ async def verify_identity(
         "id_value": req.id_value,
         "pan": pan,
         "rate_hash": r_hash,
-        "otp": "123456",  # TODO: send real OTP via KYC API
+        "otp": otp_code,
     }
     await redis_cache.kv_set_string(
         redis_cache.key_otp_challenge(challenge_id),
@@ -94,7 +107,7 @@ async def confirm_otp(
     if session_data.get("user_id") != str(founder.id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid or expired challenge")
 
-    if req.otp_code != session_data["otp"]:
+    if not hmac.compare_digest(str(req.otp_code).strip(), str(session_data["otp"])):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid OTP")
 
     existing = (

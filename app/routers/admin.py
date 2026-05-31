@@ -103,6 +103,61 @@ async def approve_investor(
     return {"message": "Investor approved", "user_id": str(user_id)}
 
 
+@router.get("/founders")
+async def get_founders(
+    pending_only: bool = True,
+    _admin: User = Depends(get_current_admin),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """List founder accounts, optionally restricted to those still gated
+    behind admin activation. Used by the admin "Founder Activation" queue."""
+    stmt = select(User).where(User.role == UserRole.FOUNDER)
+    if pending_only:
+        stmt = stmt.where(
+            User.state.in_([
+                UserState.PENDING_EMAIL,
+                UserState.PENDING_WHATSAPP,
+                UserState.PENDING_KYC,
+                UserState.PENDING_ADMIN_APPROVAL,
+            ])
+        )
+    stmt = stmt.order_by(User.created_at.desc()).limit(200)
+    users = (await session.execute(stmt)).scalars().all()
+    return {
+        "results": [
+            {
+                "user_id": str(u.id),
+                "username": u.username,
+                "state": u.state.value,
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+            for u in users
+        ]
+    }
+
+
+@router.post("/founders/{user_id}/activate")
+async def activate_founder(
+    user_id: uuid.UUID,
+    _admin: User = Depends(get_current_admin),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Mark a founder account ACTIVE. Admin must verify upstream gates (email,
+    WhatsApp, KYC) are satisfied; this endpoint trusts the admin's judgment."""
+    user = (
+        await session.execute(
+            select(User).where(User.id == user_id, User.role == UserRole.FOUNDER)
+        )
+    ).scalar_one_or_none()
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Founder not found")
+    if user.state == UserState.ACTIVE:
+        return {"user_id": str(user.id), "state": user.state.value}
+    user.state = UserState.ACTIVE
+    await session.commit()
+    return {"user_id": str(user.id), "state": user.state.value}
+
+
 @router.get("/costs")
 async def get_costs(
     _admin: User = Depends(get_current_admin),

@@ -27,3 +27,7 @@ htmlcov/
 .vscode/
 .DS_Store
 *.swp
+
+# committed by mistake earlier — keep out going forward
+.env.docker
+test_suite.db
