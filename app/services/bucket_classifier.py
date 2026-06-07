@@ -174,6 +174,10 @@ async def classify_startup(
     bucket marked as preliminary).
     """
     classification_id = uuid.uuid4()
+    if client is None:
+        from app.services.llm_client import get_default_client
+
+        client = get_default_client()
     real_client = client or _LocalStubClient()
     prompt = build_prompt(fields)
 

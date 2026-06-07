@@ -29,7 +29,10 @@ services:
       - .env.docker
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     ports:
-      - "8001:8000"
+      # Bound to 127.0.0.1: the api is reached by the web/admin containers over
+      # docker DNS (api:8000), never directly from the internet. Public traffic
+      # arrives only via Cloudflare → nginx → the web/admin same-origin proxy.
+      - "127.0.0.1:8001:8000"
     volumes:
       - .:/app
     depends_on:
@@ -49,7 +52,13 @@ services:
     image: mongo:7
     container_name: undiscovered-mongo
     ports:
-      - "27017:27017"
+      # Host 27017 + 27018 are already taken on the deploy server by other
+      # stacks (metro_mongodb / relsafety-mongo). Publish on 27019 instead.
+      # The container port stays 27017, so in-network clients still use
+      # mongo:27017 (see backend/.env.docker MONGO_URL).
+      # Bound to 127.0.0.1 so Mongo is NOT reachable from the public internet
+      # — only the docker network and host-local tooling can reach it.
+      - "127.0.0.1:27019:27017"
     environment:
       MONGO_INITDB_DATABASE: undiscovered
     volumes:

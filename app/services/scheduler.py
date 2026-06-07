@@ -100,8 +100,21 @@ def register_default_jobs() -> None:
     from app.services import (
         connection_lifecycle,
         email_reverify,
+        pipeline,
         reputation,
         retention,
+    )
+
+    # UND-039 — submission pipeline driver: claims QUEUED→SCORING submissions
+    # and drives them to AWAITING_PUBLISH (Rule 3 state machine, Rule 2
+    # consensus, Rule 5 cost cap). This is the Postgres-backed queue consumer.
+    scheduler.register(
+        Job(
+            name="submission_pipeline",
+            fn=pipeline.run_pipeline_tick,
+            interval_seconds=10,
+            initial_delay_seconds=5,
+        )
     )
 
     # UND-082 — retention sweep: nullify expired video_r2_key

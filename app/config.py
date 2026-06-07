@@ -124,6 +124,96 @@ class Settings:
         default_factory=lambda: os.getenv("SCHEDULER_ENABLED", "true").lower() in {"1", "true", "yes"}
     )
 
+    # ---- Payments (Founders Club gate fee) ------------------------------
+    # India-first → Razorpay. When PAYMENTS_ENABLED=false (dev), submissions
+    # are auto-marked paid so the pipeline runs end-to-end without a gateway.
+    # When true, a Razorpay order is created at submission time and the
+    # `paid` flag flips only on a signature-verified webhook.
+    PAYMENTS_ENABLED: bool = field(
+        default_factory=lambda: os.getenv("PAYMENTS_ENABLED", "false").lower() in {"1", "true", "yes"}
+    )
+    GATE_FEE_INR: int = field(default_factory=lambda: int(os.getenv("GATE_FEE_INR", "199")))
+    RAZORPAY_KEY_ID: str = field(default_factory=lambda: os.getenv("RAZORPAY_KEY_ID", ""))
+    RAZORPAY_KEY_SECRET: str = field(default_factory=lambda: os.getenv("RAZORPAY_KEY_SECRET", ""))
+    RAZORPAY_WEBHOOK_SECRET: str = field(
+        default_factory=lambda: os.getenv("RAZORPAY_WEBHOOK_SECRET", "")
+    )
+
+    # ---- LLM providers (Rule 5 — routed through BudgetAllocator) ---------
+    # When LLM_ENABLED=false the pipeline uses the deterministic Phase-1 stubs.
+    ANTHROPIC_API_KEY: str = field(default_factory=lambda: os.getenv("ANTHROPIC_API_KEY", ""))
+    GEMINI_API_KEY: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""))
+    LLM_ENABLED: bool = field(
+        default_factory=lambda: os.getenv("LLM_ENABLED", "false").lower() in {"1", "true", "yes"}
+    )
+
+    # ---- Object storage (Cloudflare R2, S3-compatible) ------------------
+    R2_ENABLED: bool = field(
+        default_factory=lambda: os.getenv("R2_ENABLED", "false").lower() in {"1", "true", "yes"}
+    )
+    R2_ACCOUNT_ID: str = field(default_factory=lambda: os.getenv("R2_ACCOUNT_ID", ""))
+    R2_ACCESS_KEY_ID: str = field(default_factory=lambda: os.getenv("R2_ACCESS_KEY_ID", ""))
+    R2_SECRET_ACCESS_KEY: str = field(default_factory=lambda: os.getenv("R2_SECRET_ACCESS_KEY", ""))
+    R2_BUCKET: str = field(default_factory=lambda: os.getenv("R2_BUCKET", "undiscovered"))
+    R2_ENDPOINT: str = field(default_factory=lambda: os.getenv("R2_ENDPOINT", ""))
+    R2_PUBLIC_BASE: str = field(
+        default_factory=lambda: os.getenv("R2_PUBLIC_BASE", "https://mock-r2.local")
+    )
+
+    # ---- KYC (Rule 1 — ownership-verified identity) ---------------------
+    KYC_ENABLED: bool = field(
+        default_factory=lambda: os.getenv("KYC_ENABLED", "false").lower() in {"1", "true", "yes"}
+    )
+    KYC_PROVIDER: str = field(default_factory=lambda: os.getenv("KYC_PROVIDER", "surepass"))
+    KYC_API_KEY: str = field(default_factory=lambda: os.getenv("KYC_API_KEY", ""))
+    KYC_API_BASE: str = field(default_factory=lambda: os.getenv("KYC_API_BASE", ""))
+
+    # ---- Email deliverability (Rule 8) ----------------------------------
+    EMAIL_VERIFY_ENABLED: bool = field(
+        default_factory=lambda: os.getenv("EMAIL_VERIFY_ENABLED", "false").lower() in {"1", "true", "yes"}
+    )
+    EMAIL_VERIFY_PROVIDER: str = field(
+        default_factory=lambda: os.getenv("EMAIL_VERIFY_PROVIDER", "zerobounce")
+    )
+    EMAIL_VERIFY_API_KEY: str = field(default_factory=lambda: os.getenv("EMAIL_VERIFY_API_KEY", ""))
+
+    # ---- WhatsApp OTP (Rule 8 — mandatory secondary channel) ------------
+    WHATSAPP_ENABLED: bool = field(
+        default_factory=lambda: os.getenv("WHATSAPP_ENABLED", "false").lower() in {"1", "true", "yes"}
+    )
+    WHATSAPP_PROVIDER: str = field(default_factory=lambda: os.getenv("WHATSAPP_PROVIDER", "gupshup"))
+    WHATSAPP_API_KEY: str = field(default_factory=lambda: os.getenv("WHATSAPP_API_KEY", ""))
+    WHATSAPP_SOURCE: str = field(default_factory=lambda: os.getenv("WHATSAPP_SOURCE", ""))
+
+    # ---- Twilio SMS OTP (alternative mobile OTP channel; Rule 8) ---------
+    # When TWILIO_ENABLED=true, the mobile OTP is sent as an SMS via Twilio
+    # (takes priority over the WhatsApp/Gupshup path). TWILIO_FROM is an
+    # E.164 sender number owned by the account (e.g. +16626593829).
+    TWILIO_ENABLED: bool = field(
+        default_factory=lambda: os.getenv("TWILIO_ENABLED", "false").lower() in {"1", "true", "yes"}
+    )
+    TWILIO_ACCOUNT_SID: str = field(default_factory=lambda: os.getenv("TWILIO_ACCOUNT_SID", ""))
+    TWILIO_AUTH_TOKEN: str = field(default_factory=lambda: os.getenv("TWILIO_AUTH_TOKEN", ""))
+    TWILIO_FROM: str = field(default_factory=lambda: os.getenv("TWILIO_FROM", ""))
+    # Default country code for normalising bare national mobile numbers to
+    # E.164. India-first → +91.
+    SMS_DEFAULT_COUNTRY_CODE: str = field(
+        default_factory=lambda: os.getenv("SMS_DEFAULT_COUNTRY_CODE", "+91")
+    )
+
+    # ---- Prompt-injection classifier (Rule 7) ---------------------------
+    LAKERA_GUARD_API_KEY: str = field(
+        default_factory=lambda: os.getenv("LAKERA_GUARD_API_KEY", "")
+    )
+
+    # ---- OAuth (investor LinkedIn, vibe-coder GitHub) -------------------
+    LINKEDIN_CLIENT_ID: str = field(default_factory=lambda: os.getenv("LINKEDIN_CLIENT_ID", ""))
+    LINKEDIN_CLIENT_SECRET: str = field(
+        default_factory=lambda: os.getenv("LINKEDIN_CLIENT_SECRET", "")
+    )
+    GITHUB_CLIENT_ID: str = field(default_factory=lambda: os.getenv("GITHUB_CLIENT_ID", ""))
+    GITHUB_CLIENT_SECRET: str = field(default_factory=lambda: os.getenv("GITHUB_CLIENT_SECRET", ""))
+
     # Aliases for backward compatibility
     @property
     def postgres_url(self) -> str:

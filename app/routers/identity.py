@@ -35,7 +35,28 @@ async def verify_identity(
     founder: User = Depends(get_current_founder),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    pan = req.authorized_signatory_pan or "UNKNOWN_PAN"
+    # Rule 1: ownership-verified, not ID-existence. The KYC provider returns
+    # the *registered signatory* (PAN + mobile); the rate-limit hash binds to
+    # that verified owner PAN so switching ID types can't reset the cap. In
+    # dev (KYC_ENABLED=false) we keep the founder-supplied PAN and the
+    # deterministic stub so the flow stays exercisable.
+    from app.integrations import kyc as kyc_integration
+
+    kyc_result = await kyc_integration.verify_identity(
+        id_type=req.id_type.value, id_value=req.id_value
+    )
+    registered_mobile = None
+    if settings.KYC_ENABLED:
+        if not kyc_result.verified:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Could not verify ownership of this entity ID.",
+            )
+        pan = kyc_result.authorized_signatory_pan or req.authorized_signatory_pan or "UNKNOWN_PAN"
+        registered_mobile = kyc_result.registered_mobile
+    else:
+        pan = req.authorized_signatory_pan or "UNKNOWN_PAN"
+
     r_hash = rate_limit_hash(req.id_type.value, req.id_value, pan)
 
     # Rule 1: 2 tries per 90 days, bound to (id_type + id_value + pan)
@@ -60,15 +81,23 @@ async def verify_identity(
                 detail="Rate limit: 2 identity tries per 90 days.",
             )
 
-    # The real KYC-API/OTP integration is not wired yet. In production we must
-    # NOT fall back to a fixed/guessable code (that is a KYC bypass), so refuse
-    # until the integration lands. In dev/test we mint a random 6-digit code.
-    if settings.is_production:
+    # Production must NOT mint a guessable code without a real KYC provider
+    # (that is a KYC bypass). Refuse unless KYC is wired. Dev/test mint a
+    # random 6-digit code regardless.
+    if settings.is_production and not settings.KYC_ENABLED:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Identity verification is temporarily unavailable.",
         )
     otp_code = f"{secrets.randbelow(1_000_000):06d}"
+
+    # Rule 8: WhatsApp is the mandatory OTP channel. Send to the registered
+    # signatory's mobile (best-effort; failure doesn't block the challenge —
+    # the founder can retry or use email OTP).
+    if registered_mobile:
+        from app.integrations import whatsapp
+
+        await whatsapp.send_otp(to_number=registered_mobile, code=otp_code)
 
     challenge_id = str(uuid.uuid4())
     challenge_payload = {

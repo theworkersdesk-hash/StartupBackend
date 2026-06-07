@@ -24,6 +24,7 @@ from app.routers.investor import router as investor_router
 from app.routers.consent import router as consent_router
 from app.routers.vibe_coder import router as vibe_coder_router
 from app.routers.support import router as support_router, admin_router as support_admin_router
+from app.routers.payments import router as payments_router
 
 
 @asynccontextmanager
@@ -182,6 +183,7 @@ app.include_router(consent_router, prefix="/api")
 app.include_router(vibe_coder_router, prefix="/api")
 app.include_router(support_router, prefix="/api")
 app.include_router(support_admin_router, prefix="/api")
+app.include_router(payments_router, prefix="/api")
 
 @app.get("/", tags=["meta"])
 async def root() -> dict[str, str]:

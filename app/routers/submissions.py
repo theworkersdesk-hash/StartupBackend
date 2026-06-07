@@ -81,6 +81,8 @@ async def create_submission(
         )
     ).scalars().all()
 
+    # Rule 3: timed-out / DLQ'd / refunded submissions don't consume a try.
+    # A REJECTED submission (injection / junk) *does* consume one (Rule 7).
     count = (
         await session.execute(
             select(func.count())
@@ -88,6 +90,7 @@ async def create_submission(
             .where(
                 Submission.identity_id.in_(identity_ids),
                 Submission.submitted_at >= ninety_days_ago,
+                Submission.state.notin_(["TIMEOUT", "FAILED", "REFUNDED"]),
             )
         )
     ).scalar_one()
@@ -114,11 +117,20 @@ async def create_submission(
             detail=f"Startup is in state {startup.state.value}, cannot submit.",
         )
 
+    # Payment gate (Rule §12: ₹199 Founders Club fee). When the gateway is
+    # disabled (dev), auto-mark paid so the pipeline runs end-to-end. When
+    # enabled, `paid` flips only on a signature-verified Razorpay webhook and
+    # the pipeline driver refuses to claim unpaid submissions.
+    from app.config import settings
+
+    paid = not settings.PAYMENTS_ENABLED
+
     submission = Submission(
         startup_id=req.startup_id,
         founder_id=founder.id,
         identity_id=identity.id,
         state="QUEUED",
+        paid=paid,
     )
     session.add(submission)
     await session.flush()
@@ -129,7 +141,13 @@ async def create_submission(
 
     await session.commit()
     await session.refresh(submission)
-    return {"id": str(submission.id), "state": submission.state}
+    return {
+        "id": str(submission.id),
+        "state": submission.state,
+        "paid": submission.paid,
+        "payment_required": settings.PAYMENTS_ENABLED and not submission.paid,
+        "gate_fee_inr": settings.GATE_FEE_INR,
+    }
 
 
 @router.post("/{submission_id}/upload-url")
@@ -314,3 +332,82 @@ async def publish_submission(
         "state": submission.state,
         "published_at": submission.published_at.isoformat() if submission.published_at else None,
     }
+
+
+@router.post("/{submission_id}/appeal")
+async def appeal_submission(
+    submission_id: uuid.UUID,
+    founder: User = Depends(get_current_founder),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """One-shot re-evaluation (Hardening Rule 2).
+
+    A scored submission can be appealed exactly once. The re-run uses a
+    *different* judge model than the original (Sonnet ↔ Gemini Pro); the
+    pipeline driver re-orchestrates the sub-agents and re-runs the 3-run
+    consensus. The single-appeal cap is enforced by an append-only
+    `appeal_requested` marker in `submission_ledger`.
+    """
+    submission = (
+        await session.execute(
+            select(Submission).where(
+                Submission.id == submission_id,
+                Submission.founder_id == founder.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if submission is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Submission not found")
+    if submission.scored_at is None or submission.state not in {"AWAITING_PUBLISH", "COMPLETE", "DISCARDED"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Only a scored submission can be appealed (currently {submission.state}).",
+        )
+
+    prior_appeals = (
+        await session.execute(
+            select(func.count())
+            .select_from(SubmissionLedger)
+            .where(
+                SubmissionLedger.submission_id == submission_id,
+                SubmissionLedger.reason == "appeal_requested",
+            )
+        )
+    ).scalar_one()
+    if prior_appeals >= 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This submission has already used its one re-evaluation appeal.",
+        )
+
+    now = datetime.now(timezone.utc)
+    old_state = submission.state
+
+    # Reset scoring state and re-enter the pipeline at PROCESSING. The driver
+    # re-runs the sub-agents + the 3-run judge consensus with a different model.
+    submission.state = "PROCESSING"
+    submission.processing_started_at = now
+    submission.attempts = 0
+    submission.next_attempt_at = None
+    submission.published_tier = None
+    submission.scored_at = None
+    submission.published_at = None
+
+    startup = (
+        await session.execute(select(Startup).where(Startup.id == submission.startup_id))
+    ).scalar_one_or_none()
+    if startup is not None:
+        startup.published_tier = None
+        startup.state = StartupState.SCORING
+
+    session.add(
+        SubmissionLedger(
+            submission_id=submission.id,
+            from_state=old_state,
+            to_state="PROCESSING",
+            actor="user",
+            reason="appeal_requested",
+        )
+    )
+    await session.commit()
+    return {"message": "Appeal accepted; submission re-queued for re-evaluation.", "state": submission.state}

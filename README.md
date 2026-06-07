@@ -16,9 +16,9 @@ This starts:
 
 - `web` on `http://localhost:3000`
 - `api` on `http://localhost:8000`
-- `mongo` on `localhost:27017`
+- `mongo` on `localhost:27019`  (in-container port 27017)
 - `postgres` (pgvector image) on `localhost:5432`
-- `redis` on `localhost:6379`
+- `redis` on `localhost:6381`  (in-container port 6379)
 
 The API container mounts the local `backend/` directory and runs Uvicorn with
 `--reload`, so backend edits are picked up during local development.

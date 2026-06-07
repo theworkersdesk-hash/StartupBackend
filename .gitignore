@@ -17,10 +17,11 @@ env/
 htmlcov/
 .tox/
 
-# Env files (dev defaults live in .env.example; do not commit real secrets)
+# Env files (dev defaults live in .env.example; do not commit real secrets).
+# Ignore every .env* variant, then explicitly allow only the example.
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # IDE / OS
 .idea/

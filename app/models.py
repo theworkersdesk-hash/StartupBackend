@@ -322,8 +322,19 @@ class Submission(Base):
     identity_id = Column(Uuid, ForeignKey("founder_identity.id"), nullable=False)
 
     state = Column(String(32), nullable=False, default="QUEUED")
+    published_tier = Column(Enum(Tier, name="tier"), nullable=True)
     video_r2_key = Column(String(255), nullable=True)
     doc_r2_key = Column(String(255), nullable=True)
+
+    # Pipeline runner bookkeeping (Hardening Rule 3 — full failure semantics).
+    # `attempts` counts pipeline-driver passes; `next_attempt_at` gates the
+    # exponential backoff (1/5/30 min); `processing_started_at` anchors the
+    # 60-minute hard timeout; `last_error` is the most recent transient reason.
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(DateTime(timezone=True), nullable=True)
+    processing_started_at = Column(DateTime(timezone=True), nullable=True)
+    last_error = Column(Text, nullable=True)
+    paid = Column(Boolean, nullable=False, default=False)
 
     submitted_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now())
     scored_at = Column(DateTime(timezone=True), nullable=True)
@@ -343,6 +354,42 @@ class SubmissionLedger(Base):
     reason = Column(Text, nullable=True)
     extra = Column("metadata", JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now())
+
+
+# ---- payments (Founders Club ₹199 gate fee) -----------------------------
+
+class Payment(Base):
+    """One payment intent per submission (Razorpay order → webhook capture).
+
+    The submission's `paid` flag is the authority the pipeline reads; this
+    table is the provider-facing audit record. Status is provider-driven:
+    CREATED → PAID | FAILED. Never delete rows.
+    """
+    __tablename__ = "payments"
+    __table_args__ = (
+        Index("ix_payments_submission", "submission_id"),
+        Index("ix_payments_order", "provider_order_id"),
+    )
+
+    id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+    submission_id = Column(Uuid, ForeignKey("submissions.id"), nullable=False)
+    founder_id = Column(Uuid, ForeignKey("users.id"), nullable=False)
+
+    amount_inr = Column(Integer, nullable=False)
+    currency = Column(String(3), nullable=False, default="INR")
+    provider = Column(String(16), nullable=False, default="razorpay")
+    provider_order_id = Column(String(64), nullable=True)
+    provider_payment_id = Column(String(64), nullable=True)
+    status = Column(String(16), nullable=False, default="CREATED")
+
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now())
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+        server_default=func.now(),
+    )
 
 
 # ---- connection_requests ------------------------------------------------

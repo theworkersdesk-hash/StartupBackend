@@ -23,15 +23,19 @@ dependencies = [
   "passlib[bcrypt]>=1.7",
   "python-jose[cryptography]>=3.3",
   "python-multipart>=0.0.9",
-  "aiosmtplib>=3.0"
+  "aiosmtplib>=3.0",
+  "httpx>=0.28"
 ]
 
 [project.optional-dependencies]
 dev = [
-  "httpx>=0.28",
   "pytest>=8.0",
   "pytest-asyncio>=0.23",
 ]
+# Real object storage (Cloudflare R2) presigning. Only needed when R2_ENABLED.
+prod = [
+  "boto3>=1.34",
+]
 
 [tool.setuptools]
-packages = ["app", "app.routers", "app.lib", "app.middleware", "app.services"]
+packages = ["app", "app.routers", "app.lib", "app.middleware", "app.services", "app.integrations"]

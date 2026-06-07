@@ -152,6 +152,17 @@ async def signup_founder(
             ),
         )
 
+    # Rule 8: deliverability pre-check (reject invalid / catch-all / disposable).
+    # Env-gated: no-op when EMAIL_VERIFY_ENABLED=false (dev/test).
+    from app.integrations import email_verify
+
+    deliverability = await email_verify.check_deliverability(req.email)
+    if not deliverability.deliverable:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Email failed deliverability check (status: {deliverability.status}).",
+        )
+
     h = email_hash(req.email)
     existing = await session.execute(select(User).where(User.email_hash == h))
     if existing.scalar_one_or_none() is not None:

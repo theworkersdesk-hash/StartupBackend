@@ -249,7 +249,7 @@ docker network create undiscovered-net    # once
 (cd ../postgres && docker compose up -d)
 (cd ../redis    && docker compose up -d)
 cd backend
-docker compose up --build                 # api on :8001, mongo on :27017
+docker compose up --build                 # api on :8001, mongo on :27019 (host)
 ```
 
 The api container mounts `.` into `/app` and runs uvicorn with `--reload`.
